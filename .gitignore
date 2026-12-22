@@ -1,0 +1,25 @@
+# Binaries and build artifacts
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go workspace / vendor
+/vendor/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Runtime data, checkpoints, and local outputs
+/data/
+/checkpoints/
+/commits/
+/results/
+*.jsonl.tmp
