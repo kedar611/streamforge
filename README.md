@@ -4,13 +4,13 @@ A Go dataflow engine for replayable JSONL partitions. The coordinator distribute
 
 ## Run on Windows x64
 
-1. Extract the entire ZIP to a writable folder. Keep the examples, dashboard and bin folders together.
+1. Clone this repository or extract the GitHub download to a writable folder. Extract `bin/StreamForge-Windows-x64.zip` into `bin` so that `bin/StreamForge.exe` exists. If you already have the executable in that location, skip the inner ZIP extraction. With Go 1.26 installed, you can also skip extraction and let Start.cmd run from source.
 2. Double-click **Start.cmd**. The console prints the local address and run directory. Leave it open.
 3. Open **http://127.0.0.1:8080**. The demo creates deterministic data and starts three workers. Look at Pipeline, Metrics, Checkpoints and Results. The job is finite, so FINISHED is expected.
 4. Wait for **VERIFIED 1520 rows** in the terminal. A job can finish before the separate result check completes. The run directory under data contains verification.json.
 5. Press Ctrl+C to stop. Run **Recovery.cmd** to repeat with a forced crash. The launcher terminates only its own worker-2 process after a non-final commit. Look for a dead worker, an increased attempt number and a completed recovery. Two workers continue processing. Compare the verified row count with the normal run.
 
-The ZIP includes an unsigned, cross-compiled Windows x64 demo. To build it yourself with Go 1.26 from the project root, use the following command.
+The Windows ZIP includes an unsigned, cross-compiled Windows x64 demo. To build it yourself with Go 1.26 from the project root, use the following command.
 
     go build -o bin/StreamForge.exe ./cmd/demo
 
