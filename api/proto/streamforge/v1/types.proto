@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package streamforge.v1;
+
+option go_package = "github.com/streamforge/streamforge/api/gen/streamforge/v1;streamforgev1";
+
+// Event is the canonical record flowing through StreamForge (Blueprint Page 06).
+message Event {
+  string id = 1;            // source/partition/record offset or derived ID
+  string key = 2;           // stable partitioning key
+  int64 event_time_ms = 3;  // UTC event time in milliseconds
+  bytes payload = 4;        // JSON payload
+  string source = 5;
+  int32 partition = 6;
+  int64 offset = 7;         // line start offset in source partition
+}
+
+enum EnvelopeKind {
+  ENVELOPE_KIND_UNSPECIFIED = 0;
+  ENVELOPE_KIND_DATA = 1;
+  ENVELOPE_KIND_WATERMARK = 2;
+  ENVELOPE_KIND_BARRIER = 3;
+  ENVELOPE_KIND_END = 4;
+}
+
+// Envelope is the ordered wire message carried on every logical channel.
+message Envelope {
+  uint64 attempt = 1;       // fenced job generation
+  string channel_id = 2;
+  uint64 sequence = 3;      // FIFO sequence within attempt
+  EnvelopeKind kind = 4;
+  Event data = 5;
+  int64 watermark = 6;
+  uint64 checkpoint = 7;
+}
+
+message Artifact {
+  string path = 1;   // relative to the shared data directory
+  int64 size = 2;
+  string sha256 = 3;
+  int32 records = 4;
+}
+
+message SourceOffset {
+  string task_id = 1;
+  int32 partition = 2;
+  int64 next_offset = 3;
+  int64 max_event_time_ms = 4;
+  int64 watermark = 5;
+  bool finished = 6;
+}
+
+message SinkChunk {
+  string task_id = 1;
+  string kind = 2; // main | late | reject
+  string path = 3;
+  int64 records = 4;
+  int64 bytes = 5;
+  string sha256 = 6;
+}
+
+message Ack {
+  bool ok = 1;
+  string message = 2;
+}

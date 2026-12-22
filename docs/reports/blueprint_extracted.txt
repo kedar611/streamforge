@@ -1,0 +1,1343 @@
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+01
+STREAMFORGE / 01
+StreamForge
+Complete implementation plan | Distributed real-time stream processing engine
+MISSION Build a reusable processing framework from scratch, not an application powered by
+Apache Flink. The engine accepts continuous events, executes dataflow graphs across workers,
+maintains state, and recovers correct output from failures.
+Project at a glance
+Decision
+Recommended baseline
+Core language
+Go; goroutines and bounded channels
+Development scope
+Single-node first, then distributed workers
+Data and transport
+Replayable partitioned JSONL; gRPC streaming between workers
+State and durability
+In-memory keyed state with durable snapshots and atomic manifests
+Primary demonstration
+Live e-commerce analytics with a worker crash and verified recovery
+Target schedule
+16 weeks for a small team; allow extra time for solo implementation
+Optional extensions
+Kafka connector, disk-backed state, sliding windows, external sink, Web
+UI
+Definition of success
+ • Run a user-defined dataflow with map, filter, keyBy, event-time window aggregation and
+ bounded joins.
+• Distribute operator tasks across at least three worker processes. Detect and recover from a
+ terminated worker.
+• Prove no incorrect committed results for a deterministic input log by comparison with a reference
+ computation.
+• Demonstrate bounded queues, observable backpressure, durable checkpoints and documented
+ performance.
+The plan proposes design choices and benchmark targets, not implemented features or measured
+figures. Exactly-once output is scoped to the supported replayable source and
+checkpoint-committed file sink.
+Reading guide
+Pages 2-5: scope, architecture and repository. Pages 6-12: event model and operators. Pages
+13-20: distribution, fault tolerance and operations. Pages 21-27: tests, benchmarks, roadmap,
+deployment, risks and references.
+SETUP COMPLETE: Repo + docs/reports (2026-12-21)
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+02
+STREAMFORGE / 02
+Product requirements & scope
+What the completed engine should do, and what not to build initially.
+Functional requirements
+ID
+Requirement
+Acceptance condition
+F01
+Ingest events
+Read partitioned JSONL continuously; support replay from
+saved offsets.
+F02
+Dataflow API
+Compose map, filter, keyBy, tumbling window, aggregate,
+bounded inner join and sink.
+F03
+Event-time
+Watermark progress and configurable lateness; route too-late
+records to side output.
+F04
+Parallel workers
+Stable partitioning by key; coordinator assigns task instances
+to workers.
+F05
+State and recovery
+Snapshot keyed state, timers, watermarks and source offsets;
+aligned barriers.
+F06
+Output correctness
+Publish output only via committed checkpoint manifests;
+compare with baseline.
+F07
+Backpressure
+Bound queues and slow producers under an overloaded
+consumer.
+F08
+Operations
+CLI, job status, metrics, checkpoint history, worker failure
+detection.
+Prioritized scope
+ • MVP: File log, single process executor, four operators, final-only tumbling windows, bounded
+ two-stream inner join; then multi-worker execution and checkpointed file sink.
+• Release 1: Crash tests, backpressure, metrics, reference oracle, Docker Compose, reliable live
+ demo.
+• Stretch: Kafka connector, disk-backed state, SQL-style query parser, sliding/session windows,
+ autoscaling, savepoints, external transactional sinks.
+Non-goals Do not build Kafka, Kubernetes, a database, arbitrary remote user-code execution,
+or a production-grade Flink competitor at the same time. Start with a controlled cluster and
+allowlisted operators.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+03
+STREAMFORGE / 03
+Primary use case
+Real-time e-commerce order analytics, with a second order/payment join pipeline.
+A shop produces orders as users submit them. StreamForge continuously filters qualifying orders,
+groups by product, and computes revenue and count for one-minute event-time windows. A
+separate payments stream joins against order IDs.
+Order
+Product
+Amount (INR)
+Event time
+101
+Laptop
+50,000
+10:00:05
+102
+Mouse
+500
+10:00:10
+103
+Phone
+20,000
+10:00:15
+104
+Keyboard
+1,500
+10:00:25
+105
+Laptop
+60,000
+10:00:40
+Example pipeline
+orders -> filter(amount >= 1000 INR) -> keyBy(product)
+       -> tumblingWindow(60s, grace=10s)
+       -> aggregate(sum, count) -> checkpointedSink
+Product
+Expected final revenue
+Count
+Laptop
+110,000
+2
+Phone
+20,000
+1
+Keyboard
+1,500
+1
+Total
+131,500
+4
+Expected behavior
+ • The 500 INR order is filtered out, but its timestamp can still advance source watermark progress.
+ • Laptop orders go to the same keyed task, independent of their source partition.
+ • The one-minute window produces a final row when the watermark reaches 10:01:10; rows are
+ visible to readers after checkpoint commit.
+• If a worker fails, the last committed source offsets and state are restored, then the uncommitted
+ log suffix is replayed.
+Demo extension CloudPulse AI: ingest server metrics, group by server ID, compute 30-second
+CPU and memory averages, then publish threshold alerts. Both pipelines reuse the same engine
+without changing its core.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+04
+STREAMFORGE / 04
+System architecture
+Separate the processing path from cluster management and durable publication.
+Replayable source
+ JSONL event partitions
+Coordinator
+ Control plane
+Dashboard
+Metrics + REST API
+Worker 1
+Tasks + state
+Worker 2
+Tasks + state
+Worker 3
+Tasks + state
+Durable state + checkpoint manifests
+Snapshots and source offsets
+Committed output
+Analytics + late-data records
+Solid lines: data/results. Dashed lines: task control and worker connections.
+Component
+Responsibilities
+Source
+Read immutable/append-only log, assign event IDs, generate watermarks
+and barrier messages.
+Coordinator
+Register workers, validate DAG, assign tasks, supervise checkpoints,
+restart failed job attempts.
+Worker
+Execute operator tasks, route messages, maintain state, report metrics
+and durable snapshot acknowledgments.
+Transport
+FIFO logical channels; ordered data, watermarks, barriers and end-of-input
+messages.
+Checkpoint store
+Immutable state snapshots, source offsets, sink staging chunks, atomic
+commit manifest.
+CLI / dashboard
+Configure jobs, monitor tasks, checkpoint status and output; never mutate
+engine state directly.
+Design principles
+ • One goroutine owns each stateful task; parallelism comes from many tasks, not concurrent
+ modification of the same key.
+• Use a directed acyclic graph (DAG) for version 1; no feedback loops.
+ • Keep worker heartbeat and task-control RPCs separate from the potentially congested data
+ stream.
+• Keep data and checkpoint barriers ordered on every channel; do not prioritize a barrier ahead of
+ earlier events.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+05
+STREAMFORGE / 05
+Technology & repository
+Use small dependencies and portable tooling; optimize only after correctness.
+Layer
+Baseline
+Later option
+Engine
+Go + standard library
+Profiling-guided optimizations
+Transport
+gRPC + Protocol Buffers
+Batching/compression
+Input
+Partitioned JSONL files
+Kafka connector
+State
+Map + immutable snapshot files
+Embedded disk key-value state
+Durability
+Shared local volume, fsync + atomic
+rename
+Object store with conditional commits
+Metrics
+Prometheus format + HTTP
+Grafana dashboards
+UI
+CLI + optional React/TypeScript
+Live DAG dashboard
+Deployment
+Docker Compose; Linux containers
+Multi-host cluster
+Repository layout
+streamforge/
+  cmd/streamforge/        # submit, inspect, validate, run, verify
+  cmd/coordinator/        # job manager and control RPC
+  cmd/worker/             # task execution service
+  internal/graph/         # DAG, validation, physical planning
+  internal/runtime/       # mailbox, routing, lifecycle
+  internal/operators/     # map/filter/key/window/join
+  internal/eventtime/     # watermarks, timers, lateness
+  internal/transport/     # bounded local and gRPC channels
+  internal/state/         # backend and serialization
+  internal/checkpoint/    # barrier logic and manifests
+  internal/source/        # replayable log and generator
+  internal/sink/          # prepared chunks and commit reader
+  internal/metrics/       # counters, gauges, histograms
+  api/proto/              # wire and control service definitions
+  examples/ tests/ deploy/ docs/ dashboard/
+Pin Go and module dependencies, use gofmt, go vet, go test and the race detector in CI. Write
+interfaces before concrete distributed implementations. Treat every source/connector as
+replaceable.
+ALL FOLDERS & STUBS CREATED
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+06
+STREAMFORGE / 06
+Event and wire model
+Represent records and control messages explicitly; preserve stream ordering.
+Event schema
+type Event struct {
+    ID          string // source/partition/record offset or derived ID
+    Key         string // stable partitioning key
+    EventTimeMs int64  // UTC event time
+    Payload     []byte // JSON / typed schema-specific payload
+    Source      string
+    Partition   int32
+    Offset      int64  // next position maintained by source
+}
+type Envelope struct {
+    Attempt   uint64 // fenced job generation
+    ChannelID string
+    Sequence  uint64 // FIFO sequence within attempt
+    Kind      Kind   // DATA, WATERMARK, BARRIER, END
+    Data      *Event
+    Watermark int64
+    Checkpoint uint64
+}
+Semantics and invariants
+ • Event time is when the business event occurred; processing time is the machine clock. Keep
+ them distinct.
+• Preserve IDs on map/filter. Generate stable derived IDs for aggregate windows and joins. Distinct
+ source records are not automatically deduplicated, even if user payloads match.
+• Use integer monetary amounts in paise, not floating point. Define timestamp units, schema
+ version, maximum record size and overflow checks.
+• Messages on each logical channel carry increasing sequence numbers. Reconnect only through a
+ new fenced attempt in MVP; sequence gaps or stale attempts fail the task.
+• Any malformed or invalid record follows a documented reject policy; count it and optionally
+ publish it to the dead-letter sink.
+Checkpoint rule Barrier and watermark are first-class ordered messages travelling on the
+same channel as data. A separate heartbeat RPC is not an ordered barrier.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+07
+STREAMFORGE / 07
+Public API & job graph
+A developer should specify a pipeline without managing workers directly.
+Illustrative configuration
+job: orders-revenue
+parallelism: 3
+source: {type: jsonl, path: /data/orders, partitions: 3}
+operators:
+  - {id: valid, type: filter, fn: amount_ge_100000}
+  - {id: by_product, type: keyBy, field: product}
+  - {id: minute, type: tumbling, size_ms: 60000,
+     allowed_lateness_ms: 10000, fn: sum_count}
+sink: {type: checkpoint_file, path: /results}
+checkpoint: {interval_ms: 5000, timeout_ms: 30000}
+Proposed programmer-facing API
+orders := graph.Source("orders", fileConfig)
+valid := orders.Filter("valid", AmountAtLeast1000)
+keyed := valid.KeyBy("by-product", ProductKey)
+revenue := keyed.Tumbling("minute", time.Minute, 10*time.Second).
+    Aggregate("sum-count", SumAndCount)
+revenue.Sink("results", CheckpointFileSink)
+This is an API sketch, not existing runnable code. Prefer a concrete Event type for the MVP; use
+registered transformation names for remote execution. Workers run the same compiled binary and
+registry version.
+Logical-to-physical planning
+ • Validate unique node IDs, types, required inputs, schemas, checkpoint-capable source and sink,
+ and DAG acyclicity.
+• Expand each logical operator into P task instances with stable task IDs.
+ • Connect forward edges one-to-one where possible; hash shuffle edges connect each producer to
+ the appropriate destination partition.
+• Build task assignment and channel topology; include empty channels so barriers and watermarks
+ can still make progress.
+• Persist the graph/config hash; reject snapshots from incompatible job definitions.
+ 
+Acceptance A pipeline must run locally and distributed from the same job specification, with
+identical final committed outputs.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+08
+STREAMFORGE / 08
+Core execution runtime
+Build a correct in-process execution engine before adding networking.
+Worker/task model
+Interface / component
+Responsibilities
+Operator
+Open, OnEvent, OnWatermark, Snapshot, Restore, Close; two-input
+operator has port ID.
+Task mailbox
+Serially dispatch ordered events, timers, watermark updates and barrier
+alignment.
+Emitter
+Send outputs to registered local/remote channels, using forward or hash
+partitioning.
+Runtime scheduler
+Create task goroutines in dependency graph; supervise errors,
+cancellation and shutdown.
+StateBackend
+Read/update keyed records; snapshot and restore at barrier boundaries.
+Run loop pseudocode
+for task is running:
+    msg = select_next_unblocked_input()
+    switch msg.kind:
+        DATA:      operator.on_event(msg.port, msg.data)
+        WATERMARK: update_channel_progress(); fire_due_timers()
+        BARRIER:   align_and_checkpoint(msg.checkpoint, msg.channel)
+        END:       mark_input_finished()
+    emit_outputs_in_order()
+    report_metrics()
+Concurrency rules
+ • One mailbox goroutine owns state and timers for a task. Never mutate maps from network
+ receiver goroutines.
+• Bound each input/output queue and propagate cancellation with context.Context. Ensure
+ readers/writers exit cleanly.
+• Use dedicated send/receive tasks for channels; preserve FIFO per channel and avoid
+ self-deadlock during fan-out.
+• Do not read channels that reached the current barrier until alignment finishes. Checkpoint
+ timeout triggers an attempt restart rather than indefinite blocking.
+• Start with a deterministic local executor and the same operator contract; replace in-memory
+ transport with remote gRPC later.
+Milestone Run go test -race on every local operator and runtime test. A source -> filter -> map
+-> aggregate -> sink pipeline must finish without goroutine leaks.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+09
+STREAMFORGE / 09
+Operators & partitioning
+Implement simple transformations first; stateful operators depend on stable key ownership.
+Operator
+Contract
+Implementation
+Map
+One input -> one transformed
+event
+Call registered pure function; preserve ID/time
+unless explicit contract.
+Filter
+One input -> zero or one
+outputs
+Evaluate deterministic predicate; still forward
+control messages.
+KeyBy
+Assign key and partition
+Stable hash of canonical key bytes modulo
+parallelism.
+Aggregate
+Update per-key/window
+accumulator
+Count, sum, min, max; average from sum/count.
+Join
+Match two streams within time
+bounds
+Co-partition by join key; retain unmatched records.
+Sink
+Stage and publish results
+Only checkpoint-committed artifacts are externally
+visible.
+Partitioning example
+key = canonicalUTF8(event.Product)
+task = stableHash64(key) % operatorParallelism
+channel = routes[upstreamTask][task]
+channel.Send(event)  // bounded, FIFO
+Do not use Go's randomized internal map hashing for partitioning. Choose and document a fixed
+hash algorithm (for example, FNV-1a). Use the same key extraction, canonicalization and partition
+count across both sides of a join. Version 1 holds parallelism fixed across restore.
+Parallel execution
+ • Stateless operators are independently replicated; forward edges can avoid unnecessary shuffles.
+ • For keyed aggregation, all records for one key must reach the same task instance.
+ • Broadcast watermarks, checkpoint barriers and END messages to every downstream channel,
+ including empty channels.
+• Preserve ordering per channel, not globally across partitions. Custom stateful functions must
+ tolerate allowed interleavings.
+• Handle skew: measure per-task throughput and queue occupancy; hot keys can dominate one
+ worker.
+Acceptance Compare P=1 and P=3 on commutative aggregates with identical lateness fixtures
+and controlled watermark order. Verify no key is owned by two tasks in an attempt.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+10
+STREAMFORGE / 10
+Event time, watermarks & windows
+Use event timestamps, not arrival timestamps, to compute correct temporal analytics.
+Watermark strategy
+Each source partition tracks the maximum event timestamp observed. Its monotonic watermark is
+max(previous watermark, max event time - configured out-of-order bound). Publish at
+deterministic record boundaries in test mode; periodic publication is optional for live mode.
+A task's progress is the minimum watermark of every active input channel. No channel may
+silently disappear from this minimum. A finite source sends a terminal watermark and END only
+after its final record. Idle input exclusion is a later feature requiring explicit source progress and a
+late-rejoin policy.
+Tumbling event-time window
+window_start = floor(event_time_ms / size_ms) * size_ms
+window_end   = window_start + size_ms  // excluded boundary
+expiry       = window_end + allowed_lateness_ms
+if current_input_watermark >= expiry:
+    emit_to_late_side_output(event)
+else:
+    state[key, window_start].add(event)
+    register_timer_once(expiry, key, window_start)
+Arrival order
+Event time
+Value
+Action
+1
+10:00:05
+100
+Add to [10:00, 10:01)
+2
+10:00:50
+200
+Add to same window
+3
+10:00:35
+300
+Out of order; still eligible
+4
+10:01:12
+400
+Belongs to next window
+Watermark
+10:01:10
+-
+Finalize first window: 600
+This example uses 10 seconds of allowed lateness; the watermark is supplied explicitly for
+illustration. A record with timestamp exactly 10:01:00 is part of the next window.
+Output policy Use final-only windows in MVP. Emit once when watermark >= end + grace,
+then delete state. This trades additional latency for simpler correct results; early results and
+retractions are stretch goals.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+11
+STREAMFORGE / 11
+Late-data handling & timers
+Define what happens to delayed records, and how state is cleaned up.
+Late records
+ Condition
+Action
+event time is behind current watermark but
+window is still retained
+Apply to existing accumulator; increment accepted-late
+counter.
+watermark >= window end + grace
+Do not reopen finalized window. Send event + reason to
+committed late-data side output.
+invalid schema or timestamp
+Reject with explicit validation reason and metric; do not
+silently modify timestamps.
+input partition completes
+Advance its channel to terminal watermark; close eligible
+windows only after all relevant inputs progress.
+Timer implementation
+ • Maintain a min-heap keyed by expiry time; assign deterministic timer IDs (operator, key, window
+ start).
+• Persist the timer heap or reconstruct it from serialized keyed state using the same expiry rule.
+ • On watermark advance, process timers <= watermark in deterministic (time, key, ID) order; emit
+ result before forwarding downstream watermark.
+• For aggregates that feed subsequent event-time operators, emit timestamp at window_end - 1
+ ms and conservatively hold back outgoing watermark by grace + 1 ms. Flush terminal
+watermarks only after pending outputs are emitted.
+• Track state growth. Reject or throttle jobs exceeding configured memory; do not evict active
+ windows without a declared policy.
+Example output records
+{"id":"minute:Laptop:10:00","key":"Laptop","sum_paise":11000000,
+ "count":2,"window_start":"10:00:00","window_end":"10:01:00"}
+{"event_id":"orders:1:8264","reason":"window_expired",
+ "event_time":"10:00:30","watermark":"10:01:12"}
+Output identifiers must also include job/operator identity in the real schema. Do not equate
+event-time semantics with ingestion-time SLA: a stalled source can stall watermarks.
+Acceptance Test exact window boundaries, out-of-order arrival, accepted late data, rejected
+late data, no input, multiple input watermarks, terminal flush and restore with pending timers.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+12
+STREAMFORGE / 12
+Bounded two-stream join
+Support a useful stateful join without allowing unbounded buffering.
+Example: orders and payments share order_id. A payment may arrive before the corresponding
+order. Match an order and payment if their event timestamps differ by no more than the
+configured interval, e.g. 120 seconds.
+orders ---- keyBy(order_id) ----+
+                              +--> intervalInnerJoin --> sink
+payments -- keyBy(order_id) ----+
+Algorithm
+ • Co-partition both streams with the same key hash and parallelism. Maintain left[key] and
+ right[key] collections with event IDs, timestamps and payloads.
+• On input, reject if timestamp is earlier than the combined active-input watermark minus join
+ grace; otherwise probe the opposite buffer for matching timestamps.
+• Emit one pair per valid left/right record pair, using stable output ID = hash(join ID, left ID, right
+ ID), then retain this record for future matching.
+• Use output timestamp max(left time, right time). Hold back output watermark by join grace (plus
+ 1 ms if using inclusive watermark semantics). Emit matched results before forwarding progress.
+• Evict a record once combined watermark is strictly greater than its timestamp + join interval +
+ grace. Snapshot both buffers, watermarks and expiry metadata.
+Left (order)
+Right (payment)
+Output
+A at 10:00:05
+A at 10:00:35
+Match; 30-second difference
+B at 10:00:00
+C at 10:00:15
+No match; keys differ
+D at 10:00:00
+D at 10:05:00
+No match; outside interval
+Limitations and testing
+MVP is an inner interval join, not arbitrary SQL joins. No outer joins, retractions or cross joins.
+Bound per-key buffered state; surface a clear failure or throttle if needed. Test right-first, left-first,
+one-to-many, expiry, late events, recovery, and deterministic joined pair IDs.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+13
+STREAMFORGE / 13
+Distributed coordinator & workers
+Introduce a control plane only after the in-process contract is stable.
+Coordinator responsibilities
+ • Expose RegisterWorker, Heartbeat, SubmitJob, GetJob, CancelJob and TriggerCheckpoint
+ services.
+• Maintain worker registry (worker ID, address, task slots, last heartbeat), job state and task
+ assignments.
+• Validate capacity, construct physical execution plan, launch fenced job attempt and track
+ acknowledgments.
+• Run one checkpoint in flight per job; collect every source, operator and sink task
+ acknowledgment before commit.
+• If worker heartbeat expires or a task reports a fatal error, stop the entire attempt, fence old tasks
+ and recover from latest committed checkpoint.
+Worker responsibilities
+ • Report capacity; accept StartTasks, StopAttempt and health-check requests from coordinator.
+ • Create task instances, establish channels, load snapshots and confirm readiness before sources
+ start.
+• Run assigned operators; collect per-task metrics, upload/write immutable snapshot artifacts and
+ acknowledge checkpoint.
+• Enforce current attempt token; cancel stale RPCs and old tasks. Worker data traffic flows directly
+ between workers.
+Job state
+Meaning / transition
+CREATED -> VALIDATED
+Graph checks pass.
+DEPLOYING -> RUNNING
+All assigned tasks and channels ready; sources start.
+RUNNING -> CHECKPOINTING
+Checkpoint initiated; tasks keep working except aligned
+inputs.
+RUNNING -> RECOVERING
+Task or worker failure; fence attempt, restore, redeploy.
+RUNNING -> FINISHED
+Finite source completed and final checkpoint committed.
+Any -> FAILED / CANCELLED
+Unrecoverable error or explicit cancel.
+MVP assumption One coordinator, static cluster membership during a healthy attempt, fixed
+parallelism and shared durable volume. Coordinator high availability and live rescaling are not
+required for release 1.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+14
+STREAMFORGE / 14
+Transport & backpressure
+Prevent fast producers and slow consumers from overwhelming memory.
+Transport design
+Use the same channel interface locally and remotely. Each logical edge has one ordered stream,
+bounded receive and send buffers, and attempt/channel/sequence validation. Use gRPC streaming
+for remote transport and context cancellation for shutdown.
+type Channel interface {
+    Send(ctx context.Context, msg Envelope) error
+    Receive(ctx context.Context) (Envelope, error)
+    Close() error
+}
+Backpressure propagation
+Stage
+When the sink slows down
+Sink
+Stops consuming at full processing capacity.
+Sink inbound queue
+Fills to configured bounded limit.
+Upstream task
+Send blocks or awaits credits; cannot emit indefinitely.
+Further upstream
+Its queues fill; backpressure propagates toward source.
+Source
+Pauses log reading; no unbounded in-memory accumulation.
+• Set initial queue limit of 256 records per channel plus a byte cap (e.g. 4 MiB); tune from
+ measurement. Bound gRPC message size and in-flight batches.
+• Do not assume a successful gRPC Send is durable or received. Checkpoint commit, not transport
+ delivery, establishes external results.
+• Maintain independent control/heartbeat RPCs to detect a worker even if data streams are
+ blocked.
+• Send barriers on all outgoing channels before post-barrier data. Handle slow alignment with
+ checkpoint timeout and attempt restart in MVP.
+• Avoid dropping queued data under overload; stop consumption or fail explicitly if required
+ state/transport limits cannot be honored.
+Instrumentation
+Measure queue occupancy, blocked-send duration, input/output events per second, bytes
+transmitted, checkpoint alignment time and source backlog. Introduce a configurable slow sink
+(e.g. 5 ms per record) in an integration test.
+Acceptance Run a burst exceeding sink capacity. Queues remain within configured limits,
+source throttles, memory does not grow without bound, and output remains correct after drain.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+15
+STREAMFORGE / 15
+State backend & durable storage
+Make state independent of operators and ensure snapshots survive a killed worker.
+State interface sketch
+type StateBackend interface {
+    Get(namespace, key string) ([]byte, bool, error)
+    Put(namespace, key string, value []byte) error
+    Delete(namespace, key string) error
+    Snapshot(ctx context.Context, meta SnapshotMeta) (Artifact, error)
+    Restore(ctx context.Context, artifact Artifact) error
+}
+State type
+Stored data
+Source
+Partition ID, exact next input offset, max timestamp, last watermark,
+end-of-input state.
+Window
+Accumulator by key/window, timer metadata, input/output watermarks.
+Join
+Left/right buffers keyed by join key, timestamps, expiry metadata.
+Task
+Operator version, task ID, input watermark and finished-channel state.
+Sink
+Staged output chunk path, record count and checksum for checkpoint.
+Version 1 storage protocol
+ • Memory backend: task-owned map; pause mutation during synchronous snapshot. Serialize with
+ schema/version, job graph hash, task ID and checkpoint ID.
+• Use deterministic encoding of maps when checksums or reproducible snapshots are required;
+ validate length, count and SHA-256 digest on read.
+• Write immutable files under job/attempt/checkpoint/task paths, flush and fsync, then
+ acknowledge. Keep uncommitted artifacts separate from committed manifests.
+• Store checkpoint artifacts on a durable shared Docker volume or explicitly mounted directory,
+ not the worker container filesystem.
+• Do not delete an artifact referenced by an active checkpoint or any retained commit chain;
+ perform retention/GC only after reachability checks.
+Future state backend
+Add embedded disk-backed key-value state when memory becomes a measured limitation.
+Consider incremental snapshots and copy-on-write after a correct synchronous baseline;
+benchmark additional complexity against checkpoint pause time.
+Failure boundary Shared local storage survives process/container failure in the demo, not
+necessarily host or storage loss. Multi-host durable storage is a later deployment feature.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+16
+STREAMFORGE / 16
+Distributed checkpoint algorithm
+Aligned barriers establish a consistent cut across all task inputs.
+The design is inspired by distributed snapshots [1] and aligned streaming checkpoints [2,3]. For an
+acyclic dataflow with FIFO channels, block each input after its barrier and wait until matching
+barriers arrive on all inputs.
+Step
+Checkpoint C
+1. Trigger
+Coordinator allocates unique C and sends trigger to every replayable source.
+2. Source barrier
+Source records next offset and watermark state, emits C to every outgoing
+edge, then resumes.
+3. First barrier
+Multi-input task marks that input blocked; post-C records are not processed
+from it.
+4. Alignment
+Continue processing pre-C messages on other unblocked channels until all C
+barriers arrive.
+5. Snapshot
+Persist operator state, watermarks and timers; prepare sink chunks; forward C
+downstream.
+6. Acknowledge
+Every source/task/sink confirms durable artifacts and digests. Unblock inputs
+after local snapshot/forward.
+7. Commit
+Coordinator validates all participant artifacts and atomically publishes
+manifest C.
+Two-input example
+Input A:  a1 a2 [BARRIER C] a3 a4
+Input B:  b1 b2 b3 b4 [BARRIER C] b5
+          |--- process a1,a2,b1..b4 ---|
+                              SNAPSHOT C
+Then resume: a3,a4,b5 are post-C messages.
+Post-barrier records may remain in bounded channel buffers. They are not included in the
+snapshot. The source can replay them on recovery, which is why no generic in-flight-message
+persistence is needed in this aligned MVP.
+Checkpoint safety
+ • Only one checkpoint in flight. Timeout or malformed/duplicate barrier fails the attempt. Never
+ publish a partial checkpoint.
+• Every logical inbound channel participates, including channels with no data. Finish/terminal
+ semantics must be captured in checkpoint state.
+• Keep barrier propagation FIFO and emit no post-barrier message on any output until the barrier
+ has been inserted on every output.
+• Acknowledge only after artifact durability; validate exact expected task set and attempt token.
+ 
+Acceptance Force unequal input delays and assert the snapshot includes pre-barrier records
+only, including a multi-input join and a hash shuffle.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+17
+STREAMFORGE / 17
+Exactly-once commit protocol
+State recovery alone is insufficient: the output must also commit consistently [2,4].
+One durable publication boundary
+For release 1, use a checkpoint-committed file sink. Sink tasks write immutable, attempt-scoped
+result chunks during each checkpoint interval. At a barrier they close and fsync their chunk,
+making it ready but not publicly visible.
+checkpoints/<job>/attempt-7/c-42/
+  source-0.json       # offset + watermark state
+  window-0.bin        # durable operator snapshot
+  sink-0.jsonl        # prepared output chunk
+commits/<job>/42.json # atomic global manifest
+Manifest fields
+ • Job ID, graph fingerprint, checkpoint ID, attempt ID, parent committed checkpoint ID, creation
+ time.
+• Exact expected participant list; state artifact paths, sizes and SHA-256 digests; source offset list.
+ • References to all prepared sink chunks, including late/dead-letter output; record count and
+ checksum.
+• Coordinator validates everything and publishes manifest by fsync of temporary file, atomic
+ rename on same filesystem, then directory fsync. Restrict commit writer to the current
+coordinator.
+Crash moment
+Recovery rule
+Before durable manifest C
+Ignore C's staged state/output; restore prior commit and replay.
+After durable manifest C
+Restore C, expose referenced chunks exactly once; replay only
+subsequent input.
+During orphan cleanup
+Never delete artifacts reachable from any valid committed
+manifest.
+A results reader follows the validated committed manifest chain and reads each referenced output
+chunk once. Uncommitted chunks are invisible. Console previews and metrics are explicitly not
+transactional output.
+Guarantee boundary Exactly-once committed results require replayable immutable input,
+consistent checkpoints, fenced recovery and deterministic/compatible operator behavior.
+Arbitrary HTTP requests, emails, and external sinks are not covered without transactional or
+idempotent integration.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+18
+STREAMFORGE / 18
+Failure detection & recovery
+Demonstrate resilience by terminating a worker while events are in flight.
+Recovery sequence
+ • Workers send periodic heartbeats. Coordinator marks a worker suspect after a configurable
+ timeout (initially 5 seconds). A failed task or broken channel can also trigger recovery.
+• Fence the failed attempt, stop all its remaining tasks, reject old data/acknowledgments and
+ abandon any uncommitted checkpoint. Use a new monotonic attempt ID.
+• Load the last durable valid checkpoint manifest. Verify graph and snapshot versions, file digests,
+ expected participant IDs and source offsets.
+• Reassign fixed task IDs to available workers or wait for replacement capacity. Restore source,
+ task and sink state before allowing sources to read.
+• Resume sources at the exact next saved offset, replay the uncommitted suffix, and publish
+ subsequent output at the next successful checkpoint.
+• If there is no successful checkpoint, restore from genesis (empty state and source starting
+ offsets). Limit retries and fail clearly when source/durable storage is unavailable.
+Illustrative money example
+ Record
+Amount
+Before crash
+1
+100 INR
+Committed in checkpoint 1
+2
+200 INR
+Committed in checkpoint 1
+3
+300 INR
+Committed in checkpoint 1
+4
+400 INR
+Processed but not committed
+5
+500 INR
+Pending or in flight
+Checkpoint 1 stores 600 INR of state and the next offset at record 4. Recover and replay records 4
+and 5. The final correct state is 1,500 INR, not 1,900 INR or 1,100 INR.
+Coordinator recovery
+Release 1 assumes coordinator survives worker termination. A stretch test restarts the single
+coordinator using the committed manifest chain; distributed leader election and automatic failover
+require a stronger coordination mechanism.
+Important Do not merely restart one failed operator while other tasks continue from arbitrary
+state. First implement job-wide recovery from a consistent checkpoint; local recovery is later
+work.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+19
+STREAMFORGE / 19
+Source, sink & job management
+Expose replaceable connectors and a practical command-line workflow.
+Replayable file source
+ • Partition files: orders-0.jsonl, orders-1.jsonl, orders-2.jsonl. Use an append-only log or
+ deterministic finite fixture.
+• Use one reader per partition. After each complete line, record its exact next byte offset;
+ incomplete trailing lines are not consumed. Validate parser and data size.
+• Use event ID from partition plus starting byte offset; never truncate or overwrite a committed
+ prefix. Save source file identity/version with offset.
+• At checkpoint, stop reading briefly, snapshot offsets/watermarks, broadcast barrier on every
+ output, then continue.
+• At finite EOF, flush terminal watermark and perform final checkpoint before marking FINISHED.
+ 
+Sink interface
+ • Provide a checkpoint-file sink and simple non-transactional console preview. Stage output
+ chunks; expose only manifest-committed output for correctness checks.
+• Store output in JSONL with stable IDs. A verifier compares sorted canonical rows against the
+ reference output; ordering between independent partitions is not guaranteed.
+Proposed CLI
+streamforge validate -job examples/orders.yaml
+streamforge submit   -job examples/orders.yaml
+streamforge jobs
+streamforge status   -id orders-revenue
+streamforge checkpoint -id orders-revenue
+streamforge results  -id orders-revenue --committed
+streamforge verify   -id orders-revenue -expected expected.jsonl
+streamforge cancel   -id orders-revenue
+Connector roadmap
+Add Kafka only after file replay and snapshot correctness work. Store partition offsets in
+checkpoint state; do not use an unrelated consumer auto-commit as the recovery boundary. An
+external sink must offer idempotent keys or a durable transactional commit protocol. Document
+supported connector guarantees separately.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+20
+STREAMFORGE / 20
+Monitoring & dashboard
+The dashboard should display real engine state, not simulated metrics.
+Panel
+Metrics / data
+Overview
+Job state, attempt, active workers, current processing rate, committed
+records.
+Worker cards
+Worker ID, slots assigned/available, heartbeat age, CPU/memory when
+collected.
+Live DAG
+Operator tasks and channel directions; records in/out and queue
+occupancy.
+Checkpoint history
+ID, in-progress/committed/failed, duration, alignment time, snapshot
+bytes.
+Event-time health
+Per-source watermark, task watermark lag, accepted/rejected late
+counts.
+Recovery history
+Failure reason, restart attempt, restore checkpoint, recovery duration.
+Output preview
+Committed window aggregates / joined results; label preview clearly.
+Management endpoints
+GET  /api/v1/jobs
+GET  /api/v1/jobs/{id}
+GET  /api/v1/jobs/{id}/graph
+GET  /api/v1/jobs/{id}/checkpoints
+GET  /api/v1/workers
+GET  /api/v1/jobs/{id}/results?limit=100
+POST /api/v1/jobs/{id}/checkpoint
+GET  /metrics
+Operational requirements
+ • Structured logs: job_id, attempt_id, worker_id, task_id, checkpoint_id, message type and error.
+ Avoid storing sensitive payloads in logs.
+• Counters for records read/processed/output, late records and failures; gauges for queue
+ bytes/state size; histograms for latency and checkpoints.
+• Start with CLI + Prometheus-readable endpoint. Optional React dashboard polls read endpoints
+ or uses server-sent events after correctness is established.
+• Bind control APIs to localhost or a protected network for demo; authenticate privileged actions
+ before broader exposure.
+Dashboard acceptance A worker termination visibly changes job/worker status, checkpoint
+history and recovery state. Metrics must come from the actual runtime.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+21
+STREAMFORGE / 21
+Testing & correctness strategy
+Build the test oracle first, then prove fault recovery against the same input.
+Test layer
+Cases
+Unit tests
+Map/filter purity, stable hashing, integer overflow, event serialization,
+window bounds, timer ordering, late classification, join expiry.
+Graph tests
+Cycles, duplicate IDs, incompatible types, invalid partition count, missing
+named function, invalid sink/source.
+Runtime tests
+FIFO channels, empty input, cancellation, terminal watermark, bounded
+queues, goroutine cleanup.
+Checkpoint tests
+Single and multi-input alignment; snapshot/restore; timeout; corruption;
+duplicate/stale ACK; incomplete manifests.
+Fault injection
+Kill worker before barrier, during alignment, after snapshot, just before
+commit and after manifest publication.
+Integration
+P=1 versus P=3; controlled watermarks; state restored; expected results
+and side outputs.
+Stress tests
+Bursts, key skew, slow sink, bounded join state, repeated worker failures
+and long-running run.
+Independent oracle
+ • Generate fixtures with an explicit deterministic seed and known watermark events. Compute
+ expected aggregates and joined pairs independently (ordinary batch algorithm plus the declared
+late-policy decisions).
+• Compare committed output by stable identity and canonical value. Verify missing IDs, extra IDs,
+ duplicate IDs, record counts and integer sums. Ignore ordering only where contract allows.
+• For ambiguous cross-channel event interleavings near watermark expiry, use test schedules or
+ fixtures where lateness outcome is invariant; do not require impossible global ordering.
+• Use process-level SIGKILL/Docker kill rather than only mocking errors; run tests repeatedly with
+ recorded failure timing.
+go test ./...
+go test -race ./...
+go test ./internal/checkpoint -count=20
+go test ./tests/integration -run TestWorkerKill -count=10
+Release gate No known correctness failure in deterministic fixtures; zero missing/duplicate
+committed output IDs; no deadlock in bounded-buffer scenarios. These are acceptance criteria,
+not achieved measurements.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+22
+STREAMFORGE / 22
+Benchmarks & performance targets
+Measure throughput and recovery honestly, with reproducible workloads.
+Metric
+Definition
+Initial target to test
+Throughput
+Input events successfully processed per
+second
+1,000/s baseline; explore 10,000/s
+Latency
+Arrival to processing; separately,
+committed output visibility
+p50/p95/p99 reported; no fixed
+claim
+Recovery time
+Failure detection to RUNNING and backlog
+catch-up
+Under 15 s on small demo fixture
+(goal)
+Correctness
+Missing, extra or duplicate committed
+output rows
+0 for supported fixtures
+Queue bound
+Max records and bytes per channel
+Never exceed chosen caps
+Checkpoint time
+Trigger to durable manifest commit
+Measure p50/p95; timeout 30 s
+initially
+State footprint
+Bytes of live state + snapshot size
+Stable after bounded windows
+expire
+Experiment matrix
+ • Use 100k and 1M synthetic events, fixed seed, product cardinality 10/1,000, and configurable
+ event rate. Record CPU, RAM and OS; compare identical input.
+• Run parallelism 1, 2 and 3 with fixed task graph, multiple repeats, and with checkpoints enabled.
+ Evaluate speedup = rate(P) / rate(1).
+• Test 0%, 5% and 15% delayed/out-of-order input under documented lateness bounds.
+ • Sweep checkpoint intervals 2, 5 and 15 seconds; report impact on throughput, committed
+ visibility delay and recovery replay size.
+• Inject sink delay and worker kills during the same workload; track backlog catch-up and verify
+ final output.
+Results report
+Create a benchmark.csv with run_id, dataset seed, parallelism, rate, latency quantiles, queue
+peaks, snapshot bytes, recovery_ms, expected_rows, actual_rows, duplicate_rows, and correctness
+pass/fail. Plot measured numbers only. State explicitly if the computer, disk or network is the
+bottleneck.
+No fabricated performance The targets in this plan are engineering goals. Real results must
+come from measurements on your hardware.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+23
+STREAMFORGE / 23
+16-week development roadmap
+A realistic sequence: establish correctness before distributed features and UI.
+Week
+Work package
+Exit gate
+1
+Requirements, repo, Go concurrency practice,
+event format, fixture generator
+Design doc + reproducible sample log
+2
+Logical DAG, validation, operator interfaces, local
+channels
+Valid/invalid job tests
+3
+Local runtime, map, filter and keyBy
+Single-node end-to-end pipeline
+4
+Watermarks, timers, tumbling windows, late side
+output
+Boundary and late-data tests
+5
+Bounded two-stream join, state interfaces
+Join oracle matches
+6
+Snapshot serialization, restore, source offset
+replay
+Single-node crash recovery
+7
+File sink staged output + atomic checkpoint
+manifest
+Committed results verified
+8
+Coordinator registration, job/task lifecycle,
+heartbeats
+Three workers register
+9
+gRPC channels, routing, remote execution
+Parallel output matches local
+10
+Distributed checkpoint barriers and alignment
+Multi-input barrier tests
+11
+Fenced job recovery and worker kill tests
+Crash demo produces correct results
+12
+Bounded buffers, slow-sink backpressure, timeout
+Queue and memory limits verified
+13
+Metrics, CLI and optional dashboard
+Real job status visible
+14
+Stress, fault matrix and benchmarks
+Reproducible benchmark report
+15
+Docker Compose, documentation, sample
+pipelines
+Clean setup from README
+16
+End-to-end rehearsal, final report, recording and
+release
+Demo and acceptance checklist
+Estimated schedule, not a commitment. If checkpoint alignment or recovery takes longer, defer
+React, Kafka, sliding windows and optimizations rather than compromising correctness.
+Week 1 repo & docs/reports done
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+24
+STREAMFORGE / 24
+Team plan & work assignment
+Suggested division for a four-person B.Tech project; adapt to actual availability.
+Workstream
+Ownership and responsibilities
+A - Runtime
+Graph planner, worker/task loop, operators, partition routing, local
+execution.
+B - Event-time & state
+Watermarks, timers, windows, joins, state backend, snapshot codecs.
+C - Distribution
+Coordinator, worker registration, gRPC channels, barrier alignment,
+restart fencing.
+D - Quality & operations
+Fixture generator, reference oracle, checkpoint sink with A/C, CI,
+metrics, deployment, demo.
+Integration dependencies
+ • Agree on Event, Envelope, Channel, Operator, StateBackend and Artifact interfaces by week 2.
+ • A and B integrate local runtime by week 4. B and D share snapshot and reference fixtures before
+ week 6.
+• C integrates distribution using the same Channel interface, then owns checkpoint coordination.
+ Review commit protocol jointly.
+• D owns system test harness and reliability evidence; each feature owner still writes unit and
+ integration tests.
+• Use short-lived feature branches, code review, CI tests and weekly integration demos. Maintain
+ architectural decision records.
+Estimated effort
+ Phase
+Relative effort
+Foundation + operators
+25%
+Time, joins and state
+20%
+Distributed runtime
+20%
+Checkpointing + recovery
+25%
+Testing, metrics and demo
+10% (ongoing throughout)
+Solo developer option Reduce the first release to file source, map/filter/keyBy, tumbling
+sum/count, three workers, aligned barriers, checkpoint sink and CLI. Add join and dashboard
+after the recovery demonstration. A solo effort may need 20-24 weeks or longer.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+25
+STREAMFORGE / 25
+Deployment & live failure demo
+A repeatable demonstration is more impressive than a polished dashboard without
+correctness.
+Docker Compose topology
+services:
+  coordinator: {image: streamforge:dev, ...}
+  worker-1:    {image: streamforge:dev, ...}
+  worker-2:    {image: streamforge:dev, ...}
+  worker-3:    {image: streamforge:dev, ...}
+  generator:   {image: streamforge:dev, ...}
+# durable volume: checkpoint artifacts + committed manifests
+# read-only/append-controlled volume: replayable source logs
+Planned demonstration sequence
+Stage
+Action / evidence
+1. Startup
+docker compose up -d; show worker registry and task assignment.
+2. Baseline
+Generate deterministic orders/payments; run reference calculation and healthy
+job.
+3. Live run
+Submit streaming analytics; show event rate, windows and successful
+checkpoint.
+4. Failure
+docker compose kill worker-2 during processing; observe job transition to
+RECOVERING.
+5. Restore
+docker compose up -d worker-2 if capacity is needed; show new attempt and
+restored checkpoint.
+6. Verify
+Drain fixture, commit final checkpoint; run verifier against reference output.
+7. Evidence
+Show missing rows = 0, extra rows = 0, duplicated IDs = 0, aggregate and join
+values identical.
+8. Backpressure
+Enable slow sink; show bounded queue growth and source rate reduction.
+Commands illustrate the planned interface; they are not currently runnable. Begin demo with a
+known successful checkpoint, and repeat the test with a kill during an uncommitted checkpoint.
+Demo story A normal service crash should not corrupt results. The evidence is the committed
+output comparison, not merely the fact that a worker restarts.
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+26
+STREAMFORGE / 26
+Risks, release checklist & future
+scope
+Treat the project as a real systems-engineering deliverable.
+Risk
+Mitigation
+Inconsistent snapshot
+Ordered barriers, all-input alignment, single in-flight checkpoint, fault
+matrix.
+Duplicate external output
+Committed manifest is sole publication boundary; no arbitrary external
+side effects.
+Deadlock / unbounded buffers
+Byte/record caps, cancellation, independent control plane, timeout and
+stress tests.
+Hot keys / stalled watermark
+Metrics, bounded state policy, explicit finite completion; document
+skew/idleness.
+Storage loss / corrupted
+snapshot
+Digests, fsync, manifest validation; shared storage limitation explicitly
+documented.
+Over-scoping
+Prioritize checkpoint recovery; defer Kafka, complex UI, SQL and
+autoscaling.
+Definition of done
+ • Source code and CI tests, example job YAMLs, typed wire protocol, architectural decisions,
+ documented APIs.
+• Three independent worker processes and a coordinator; repeatable deployment; test fixtures and
+ independent oracle.
+• Window/late-data/join tests, aligned checkpoint and replay tests, committed-output verifier and
+ kill-worker demonstration.
+• Measured benchmark report, failure-recovery logs, architecture diagram, setup README, known
+ limitations and license.
+Future roadmap
+After release 1: Kafka source, disk state backend, checkpoint retention/compaction, asynchronous
+snapshots, sliding/session windows, watermark idleness, external transactional sink,
+authentication, object storage, rescaling, coordinator HA and optional SQL API.
+Final recommendation Spend the most effort on real recovery correctness. A small functional
+engine with reproducible evidence is substantially stronger than a large feature list with weak
+reliability.
+setup README & docs/reports done
+
+
+===== PAGE BREAK =====
+
+STREAMFORGE  |  ENGINEERING BLUEPRINT  |  PROPOSED DESIGN
+27
+STREAMFORGE / 27
+Technical references & assumptions
+Use these sources for algorithms and concepts; implement StreamForge independently.
+The following references support the plan's distributed snapshots, checkpoint alignment,
+replayable sources, time semantics and streaming flow control. StreamForge's interfaces, naming,
+file commit design, timelines and benchmark targets are proposed project decisions.
+Primary references
+[1] Chandy, K. M. and Lamport, L. (1985). Distributed Snapshots: Determining Global
+States of Distributed Systems.
+Foundational consistent global-state reasoning.
+https://lamport.azurewebsites.net/pubs/chandy.pdf
+[2] Apache Flink - Fault Tolerance.
+Barrier alignment; distinction between state and end-to-end guarantees.
+https://nightlies.apache.org/flink/flink-docs-stable/docs/learn-flink/fault_tolerance/
+[3] Apache Flink - Stateful Stream Processing.
+Checkpoint barriers, replay and state.
+https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/stateful-stream-processing/
+[4] Apache Flink - Checkpointing.
+Durable snapshots and recovery requirements.
+https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/fault-tolerance/checkpointi
+ng/
+[5] Apache Flink - Timely Stream Processing.
+Event time, windows and watermarks.
+https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/
+[6] gRPC - Flow Control.
+Streaming transport flow control and its limitations.
+https://grpc.io/docs/guides/flow-control/
+Assumptions and limitations
+This is an implementation plan, not an implemented or benchmarked system. The core design
+assumes deterministic registered functions, replayable unmodified input, fixed task partitioning,
+reliable FIFO channels per attempt, a single live coordinator, and durable checkpoint storage.
+End-to-end exactly-once applies to the supported checkpointed file sink under those assumptions;
+it does not cover every possible connector or arbitrary side effect.

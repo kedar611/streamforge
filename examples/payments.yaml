@@ -1,0 +1,12 @@
+job: payments
+parallelism: 3
+sources:
+  - {id: orders, type: jsonl, path: data/fixtures, prefix: orders, partitions: 3, out_of_order_ms: 1200000}
+  - {id: payments, type: jsonl, path: data/fixtures, prefix: payments, partitions: 3, out_of_order_ms: 1200000}
+operators:
+  - {id: order_key, type: keyBy, input: orders, field: order_id}
+  - {id: payment_key, type: keyBy, input: payments, field: order_id}
+  - {id: join, type: join, inputs: [order_key, payment_key], interval_ms: 120000, grace_ms: 300000, max_buffer_records: 20000}
+sink: {type: checkpoint_file}
+checkpoint: {interval_ms: 400, timeout_ms: 120000}
+limits: {max_attempts: 5}

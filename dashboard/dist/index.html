@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreamForge | Cluster overview</title><link rel="stylesheet" href="/style.css">
+<header><div><b class="logo"><i>≋</i> StreamForge</b><span class="connection" id="sync">Connecting…</span><a href="/metrics" target="_blank" rel="noopener">Prometheus ↗</a></div></header>
+<main><section class="row"><h1>Cluster overview</h1><button class="primary" id="create">＋ Submit job</button></section>
+<div id="error" role="alert"></div><div id="stats"></div>
+<h2>Workers</h2><div id="workers"></div>
+<section class="row"><h2>Jobs</h2><select aria-label="Selected job" id="choice"></select><button id="checkpoint">Checkpoint</button><button id="cancel">Cancel job</button></section>
+<article><div id="headline"></div><nav id="tabs"></nav><div id="view"></div></article>
+</main>
+<dialog><form id="form"><section class="row"><h2>Submit a pipeline</h2><button type="button" id="close">Close</button></section><p>Choose a YAML or JSON file or paste a job below. Use a unique job ID and an input path available to the coordinator and workers.</p><input type="file" id="file" accept=".yaml,.yml,.json"><textarea required id="spec" aria-label="Job specification" spellcheck="false" placeholder="job: revenue"></textarea><div id="problem" role="alert"></div><button class="primary">Submit job</button></form></dialog>
+<script src="/app.js"></script></html>

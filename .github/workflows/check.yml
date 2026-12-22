@@ -1,0 +1,33 @@
+name: StreamForge
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go test -race ./...
+      - run: node --check dashboard/dist/app.js
+      - run: go run ./cmd/demo -crash -once
+      - run: docker compose config --quiet
+      - run: docker compose up --build -d
+      - name: Check container execution
+        run: |
+          docker compose exec -T coordinator streamforge submit -job examples/orders.yaml
+          for i in $(seq 1 90); do
+            state=$(curl -fsS http://127.0.0.1:8080/api/v1/jobs/orders | jq -r .state)
+            [ "$state" = FINISHED ] && break
+            [ "$state" != FAILED ] || exit 1
+            sleep 1
+          done
+          test "$state" = FINISHED
+          docker compose exec -T coordinator streamforge oracle -job examples/orders.yaml -out data/orders.expected
+          docker compose exec -T coordinator streamforge verify -id orders -expected data/orders.expected
+      - if: always()
+        run: docker compose down

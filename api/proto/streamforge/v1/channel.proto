@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package streamforge.v1;
+
+import "streamforge/v1/types.proto";
+
+option go_package = "github.com/streamforge/streamforge/api/gen/streamforge/v1;streamforgev1";
+
+// DataChannelService carries ordered data, watermarks, barriers and END messages
+// between tasks on different workers (Blueprint Pages 06, 14, 16).
+service DataChannelService {
+  // Stream is a bidirectional stream: the sender opens a logical channel and sends
+  // envelopes; the receiver acknowledges each envelope only after it has been placed
+  // in its bounded input queue, which provides credit-based backpressure.
+  rpc Stream(stream ChannelFrame) returns (stream ChannelAck);
+}
+
+message ChannelOpen {
+  string job_id = 1;
+  uint64 attempt = 2;
+  string channel_id = 3;
+  string from_task = 4;
+  string to_task = 5;
+}
+
+message ChannelClose {
+  string reason = 1;
+}
+
+message ChannelFrame {
+  oneof body {
+    ChannelOpen open = 1;
+    Envelope envelope = 2;
+    ChannelClose close = 3;
+  }
+}
+
+message ChannelAck {
+  uint64 sequence = 1;
+  bool ok = 2;
+  string error = 3;
+}

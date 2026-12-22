@@ -1,0 +1,8 @@
+goos: linux
+goarch: amd64
+pkg: github.com/streamforge/streamforge/internal/localrun
+cpu: AMD EPYC 7763 64-Core Processor                
+BenchmarkWindow/P1-4         	       1	2301529429 ns/op	      4345 events/s
+BenchmarkWindow/P3-4         	       1	1865459688 ns/op	      5361 events/s
+PASS
+ok  	github.com/streamforge/streamforge/internal/localrun	4.691s

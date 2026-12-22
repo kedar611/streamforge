@@ -1,0 +1,9 @@
+.git
+bin
+data
+docs
+*.zip
+.env*
+*.pem
+*.key
+node_modules

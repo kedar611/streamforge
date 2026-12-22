@@ -1,0 +1,101 @@
+syntax = "proto3";
+
+package streamforge.v1;
+
+import "streamforge/v1/types.proto";
+
+option go_package = "github.com/streamforge/streamforge/api/gen/streamforge/v1;streamforgev1";
+
+// CoordinatorService is the control plane exposed by the coordinator (Blueprint Pages 13, 20).
+// Workers use RegisterWorker / Heartbeat / ReportTaskStatus / AckCheckpoint.
+// CLI and tests can also submit, inspect, cancel jobs and trigger checkpoints over gRPC.
+service CoordinatorService {
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc ReportTaskStatus(TaskStatusReport) returns (Ack);
+  rpc AckCheckpoint(CheckpointAck) returns (Ack);
+  rpc SubmitJob(SubmitJobRequest) returns (JobReply);
+  rpc GetJob(GetJobRequest) returns (JobReply);
+  rpc CancelJob(CancelJobRequest) returns (Ack);
+  rpc TriggerCheckpoint(TriggerCheckpointRequest) returns (TriggerCheckpointResponse);
+}
+
+message RegisterWorkerRequest {
+  string worker_id = 1;
+  string address = 2; // advertised gRPC address (host:port)
+  int32 slots = 3;
+  string version = 4;
+}
+
+message RegisterWorkerResponse {
+  string worker_id = 1;
+  int64 heartbeat_interval_ms = 2;
+}
+
+message WorkerTaskMetrics {
+  string job_id = 1;
+  uint64 attempt = 2;
+  string task_id = 3;
+  string metrics_json = 4;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  repeated WorkerTaskMetrics tasks = 2;
+}
+
+message HeartbeatResponse {
+  bool ok = 1;
+  string message = 2;
+}
+
+message TaskStatusReport {
+  string job_id = 1;
+  uint64 attempt = 2;
+  string task_id = 3;
+  string status = 4; // INPUT_EXHAUSTED | DONE | FAILED
+  string error = 5;
+}
+
+message CheckpointAck {
+  string job_id = 1;
+  uint64 attempt = 2;
+  uint64 checkpoint_id = 3;
+  string task_id = 4;
+  string task_kind = 5;
+  string error = 6;
+  Artifact state_artifact = 7;
+  repeated SinkChunk sink_chunks = 8;
+  repeated SourceOffset source_offsets = 9;
+  int64 align_ms = 10;
+  int64 snapshot_ms = 11;
+}
+
+message SubmitJobRequest {
+  string spec_yaml = 1; // YAML or JSON job specification
+}
+
+message JobReply {
+  string job_id = 1;
+  string state = 2;
+  uint64 attempt = 3;
+  string graph_hash = 4;
+  string error = 5;
+}
+
+message GetJobRequest {
+  string job_id = 1;
+}
+
+message CancelJobRequest {
+  string job_id = 1;
+}
+
+message TriggerCheckpointRequest {
+  string job_id = 1;
+}
+
+message TriggerCheckpointResponse {
+  uint64 checkpoint_id = 1;
+  string message = 2;
+}

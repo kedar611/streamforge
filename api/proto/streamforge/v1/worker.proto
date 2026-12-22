@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+package streamforge.v1;
+
+import "streamforge/v1/types.proto";
+
+option go_package = "github.com/streamforge/streamforge/api/gen/streamforge/v1;streamforgev1";
+
+// WorkerService is exposed by every worker process (Blueprint Page 13).
+service WorkerService {
+  rpc PrepareTasks(PrepareTasksRequest) returns (PrepareTasksResponse);
+  rpc StartTasks(StartTasksRequest) returns (Ack);
+  rpc StopAttempt(StopAttemptRequest) returns (Ack);
+  rpc TriggerCheckpoint(WorkerTriggerCheckpointRequest) returns (Ack);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+message FieldExtractor {
+  string field = 1; // payload field used as stable partition key
+}
+
+message InputSpec {
+  string channel_id = 1; // globally unique channel id: <fromTask>-><toTask>:p<port>
+  string from_task = 2;
+  int32 port = 3;        // operator input port (0 left / 1 right for join)
+}
+
+message OutputSpec {
+  string channel_id = 1;
+  string to_task = 2;
+  int32 to_index = 3;    // target task index
+  int32 to_parallelism = 4;
+  string mode = 5;       // forward | hash | single
+  string key_field = 6;  // for hash mode
+  string stream = 7;     // main | late | reject
+  string to_worker = 8;
+  string address = 9;    // target worker gRPC address
+}
+
+message RestoreArtifact {
+  string path = 1;
+  int64 size = 2;
+  string sha256 = 3;
+}
+
+message TaskSpec {
+  string job_id = 1;
+  uint64 attempt = 2;
+  string graph_hash = 3;
+  string task_id = 4;
+  string node_id = 5;
+  string task_kind = 6;     // source | operator | sink
+  int32 index = 7;
+  int32 parallelism = 8;
+  string operator_type = 9; // source | filter | map | tumbling | join | sink
+  string operator_config_json = 10;
+  repeated InputSpec inputs = 11;
+  repeated OutputSpec outputs = 12;
+  RestoreArtifact restore_state = 13;
+  string data_dir = 14;
+  string side_kind = 15;    // sink tasks: main | late | reject
+}
+
+message PrepareTasksRequest {
+  repeated TaskSpec tasks = 1;
+}
+
+message TaskPrepareResult {
+  string task_id = 1;
+  bool ok = 2;
+  string error = 3;
+}
+
+message PrepareTasksResponse {
+  bool ok = 1;
+  repeated TaskPrepareResult results = 2;
+  string error = 3;
+}
+
+message StartTasksRequest {
+  string job_id = 1;
+  uint64 attempt = 2;
+}
+
+message StopAttemptRequest {
+  string job_id = 1;
+  uint64 attempt = 2;
+}
+
+message WorkerTriggerCheckpointRequest {
+  string job_id = 1;
+  uint64 attempt = 2;
+  uint64 checkpoint_id = 3;
+  bool final = 4; // emit END after the barrier (finite source completion)
+  repeated string task_ids = 5; // source task ids hosted by this worker
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  bool ok = 1;
+  string worker_id = 2;
+  int32 active_tasks = 3;
+  int32 slots = 4;
+}

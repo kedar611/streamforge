@@ -1,0 +1,22 @@
+2026/12/22 14:10:35 coordinator: gRPC 127.0.0.1:36857, HTTP 127.0.0.1:40389, data dir data/demo-796478549
+2026/12/22 14:10:35 Dashboard http://127.0.0.1:40389 | Data data/demo-796478549 | Fixture path data/demo-796478549/fixtures
+2026/12/22 14:10:35 worker worker-1 listening on 127.0.0.1:39455 (advertise 127.0.0.1:39455, coordinator 127.0.0.1:36857, slots 12)
+2026/12/22 14:10:35 worker worker-2 listening on 127.0.0.1:38787 (advertise 127.0.0.1:38787, coordinator 127.0.0.1:36857, slots 12)
+2026/12/22 14:10:35 worker worker-3 listening on 127.0.0.1:36563 (advertise 127.0.0.1:36563, coordinator 127.0.0.1:36857, slots 12)
+2026/12/22 14:10:35 worker worker-1 registered with coordinator (heartbeat 1000ms)
+2026/12/22 14:10:35 worker worker-3 registered with coordinator (heartbeat 1000ms)
+2026/12/22 14:10:35 worker worker-2 registered with coordinator (heartbeat 1000ms)
+2026/12/22 14:10:35 coordinator: job recovery submitted (parallelism 3, tasks 14, graph f6bbed560070)
+2026/12/22 14:10:35 coordinator: deploying job recovery attempt 1 (initial) across 3 worker(s), 14 tasks
+2026/12/22 14:10:39 coordinator: job recovery committed checkpoint 1 (attempt 1, records 345, duration 2500ms, final false)
+2026/12/22 14:10:39 Killed demo worker-2 after checkpoint 1
+2026/12/22 14:10:39 coordinator: job recovery attempt 1 failed (task orders-0 failed: remote channel orders-0->__reject:p0: receive ack on orders-0->__reject:p0: rpc error: code = Unavailable desc = error reading from server: EOF); scheduling recovery attempt 2 from checkpoint 1
+2026/12/22 14:10:39 coordinator: deploying job recovery attempt 2 (recovery) across 3 worker(s), 14 tasks
+2026/12/22 14:10:39 coordinator: worker worker-2 marked DEAD after deploy failure: prepare on worker worker-2 failed: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 127.0.0.1:38787: connect: connection refused"
+2026/12/22 14:10:39 coordinator: job recovery attempt 2 deploy failed (prepare on worker worker-2 failed: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 127.0.0.1:38787: connect: connection refused"); retrying placement
+2026/12/22 14:10:39 coordinator: deploying job recovery attempt 2 (recovery) across 2 worker(s), 14 tasks
+2026/12/22 14:10:39 coordinator: job recovery recovered to RUNNING at attempt 2 in 197ms (restore checkpoint 1)
+2026/12/22 14:10:45 coordinator: job recovery committed checkpoint 2 (attempt 2, records 612, duration 5467ms, final false)
+2026/12/22 14:10:50 coordinator: job recovery committed checkpoint 3 (attempt 2, records 563, duration 5502ms, final true)
+2026/12/22 14:10:51 coordinator: job recovery FINISHED at attempt 2 (last checkpoint 3)
+2026/12/22 14:10:51 VERIFIED 1520 rows | attempt 2 | checkpoint 3 | http://127.0.0.1:40389

@@ -1,0 +1,40 @@
+name: streamforge
+x-common: &common
+  image: streamforge:local
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile
+  volumes:
+    - state:/app/data
+x-worker: &worker
+  <<: *common
+  depends_on:
+    coordinator:
+      condition: service_healthy
+  restart: on-failure
+services:
+  fixtures:
+    <<: *common
+    command: ["sh", "-ec", "if [ ! -f data/fixtures/.ready ]; then streamforge generate -out data/fixtures -orders 2400 -payments 2400 -partitions 3 -interval-ms 250 && touch data/fixtures/.ready; fi"]
+  coordinator:
+    <<: *common
+    depends_on:
+      fixtures:
+        condition: service_completed_successfully
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  worker-1:
+    <<: *worker
+    command: ["worker", "-id", "worker-1", "-coordinator", "coordinator:7070", "-advertise", "worker-1:9101", "-slots", "12"]
+  worker-2:
+    <<: *worker
+    command: ["worker", "-id", "worker-2", "-coordinator", "coordinator:7070", "-advertise", "worker-2:9101", "-slots", "12"]
+  worker-3:
+    <<: *worker
+    command: ["worker", "-id", "worker-3", "-coordinator", "coordinator:7070", "-advertise", "worker-3:9101", "-slots", "12"]
+volumes:
+  state:

@@ -1,0 +1,22 @@
+?   	github.com/streamforge/streamforge/api/gen/streamforge/v1	[no test files]
+?   	github.com/streamforge/streamforge/cmd/coordinator	[no test files]
+?   	github.com/streamforge/streamforge/cmd/demo	[no test files]
+?   	github.com/streamforge/streamforge/cmd/streamforge	[no test files]
+?   	github.com/streamforge/streamforge/cmd/worker	[no test files]
+ok  	github.com/streamforge/streamforge/internal/checkpoint	1.209s
+?   	github.com/streamforge/streamforge/internal/coordinator	[no test files]
+ok  	github.com/streamforge/streamforge/internal/core	1.047s
+ok  	github.com/streamforge/streamforge/internal/eventtime	1.227s
+ok  	github.com/streamforge/streamforge/internal/graph	1.135s
+ok  	github.com/streamforge/streamforge/internal/localrun	2.085s
+?   	github.com/streamforge/streamforge/internal/metrics	[no test files]
+ok  	github.com/streamforge/streamforge/internal/operators	1.082s
+?   	github.com/streamforge/streamforge/internal/oracle	[no test files]
+?   	github.com/streamforge/streamforge/internal/runtime	[no test files]
+?   	github.com/streamforge/streamforge/internal/sink	[no test files]
+ok  	github.com/streamforge/streamforge/internal/source	1.209s
+ok  	github.com/streamforge/streamforge/internal/state	1.142s
+?   	github.com/streamforge/streamforge/internal/store	[no test files]
+ok  	github.com/streamforge/streamforge/internal/transport	1.180s
+?   	github.com/streamforge/streamforge/internal/worker	[no test files]
+ok  	github.com/streamforge/streamforge/tests/integration	25.530s

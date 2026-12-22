@@ -1,0 +1,10 @@
+job: orders
+parallelism: 3
+sources:
+  - {id: orders, type: jsonl, path: data/fixtures, prefix: orders, partitions: 3}
+operators:
+  - {id: valid, type: filter, fn: amount_ge_100000}
+  - {id: product, type: keyBy, field: product}
+  - {id: revenue, type: tumbling, size_ms: 60000, allowed_lateness_ms: 10000, fn: sum_count}
+sink: {type: checkpoint_file}
+checkpoint: {interval_ms: 1000, timeout_ms: 30000}
